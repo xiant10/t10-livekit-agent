@@ -30,6 +30,9 @@ import (
 type Field struct {
 	Key, Name, NameZh string
 	Sensitive         bool
+	// Description says what the field means, and Variant names the stakeholder
+	// type that has it, empty for every stakeholder.
+	Description, Variant string
 }
 
 // Pack is one tenant's configuration, versioned.
@@ -66,8 +69,10 @@ type Account struct {
 
 type Stakeholder struct {
 	ID, Tenant, Owner, Account, Name, Phone string
-	Fields                                  map[string]string
-	Revision                                int64
+	// Type is contact or partner, contact by default.
+	Type     string
+	Fields   map[string]string
+	Revision int64
 }
 
 type Deal struct {
@@ -94,6 +99,8 @@ type Item struct {
 
 type Ticket struct {
 	ID, Tenant, Owner, Deal, Title string
+	// WorkItem is the collab work item it mirrors, a reference, once there is one.
+	WorkItem string
 }
 
 type stake struct{ deal, stakeholder, role string }
@@ -133,6 +140,7 @@ func NewWith(now func() time.Time, ps ontology.ProposalStore, us ontology.UndoSt
 		Who:          func(c Caller) ontology.Who { return ontology.Who{Tenant: c.Tenant, User: c.User} },
 		Can:          func(c Caller, p string) bool { return slices.Contains(c.Perms, p) },
 		Tenant:       m.tenant,
+		Titles:       titles,
 		Proposals:    ps, Undo: us, Now: now,
 	})
 	m.declare()
@@ -195,6 +203,36 @@ func (m *Module) AddStakeholder(c Caller, account, name, phone string, fields ma
 	return s.ID
 }
 
+// SetStakeholderType makes a stakeholder a contact or a partner.
+func (m *Module) SetStakeholderType(id, typ string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.stakeholders[id].Type = typ
+}
+
+// SetTicketWorkItem records the collab work item a ticket mirrors.
+func (m *Module) SetTicketWorkItem(id, ref string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, t := range m.tickets {
+		if t.ID == id {
+			t.WorkItem = ref
+		}
+	}
+}
+
+// titles names collab work items as a sales module would from the copy of
+// their titles it keeps: here, from the reference alone.
+func titles(_ context.Context, _ Caller, refs []string) map[string]string {
+	out := map[string]string{}
+	for _, ref := range refs {
+		if id, ok := strings.CutPrefix(ref, "collab:work_item:"); ok {
+			out[ref] = "Work item " + id
+		}
+	}
+	return out
+}
+
 func (m *Module) AddItem(c Caller, deal, title string, deadline time.Time) string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -236,7 +274,7 @@ func (m *Module) tenant(_ context.Context, c Caller) (ontology.Tenant, error) {
 	}
 	fields := map[string]ontology.Property{}
 	for _, f := range p.Fields {
-		prop := ontology.Property{Type: ontology.Text, Name: f.Name, NameZh: f.NameZh}
+		prop := ontology.Property{Type: ontology.Text, Name: f.Name, NameZh: f.NameZh, Description: f.Description, Variant: f.Variant}
 		if f.Sensitive {
 			prop.Sensitivity = ontology.Personal
 		}
@@ -324,7 +362,11 @@ func (m *Module) dealView(c Caller, d *Deal) ontology.Object {
 }
 
 func (m *Module) stakeholderFacts(s *Stakeholder) map[string]any {
-	props := map[string]any{"name": s.Name, "phone": s.Phone, "account": "sales:account:" + s.Account}
+	typ := s.Type
+	if typ == "" {
+		typ = "contact"
+	}
+	props := map[string]any{"name": s.Name, "phone": s.Phone, "account": "sales:account:" + s.Account, "type": typ}
 	for _, f := range m.pack(s.Tenant).Fields {
 		if v, ok := s.Fields[f.Key]; ok {
 			props[f.Key] = v
@@ -346,7 +388,7 @@ func (m *Module) recordFacts(r *Record) map[string]any {
 func search[R any](rows []R, id func(R) string, facts func(R) map[string]any, q ontology.Query) []R {
 	var out []R
 	for _, r := range rows {
-		if q.Filter == nil || match(*q.Filter, facts(r)) {
+		if (q.Filter == nil || match(*q.Filter, facts(r))) && matchText(q, facts(r)) {
 			out = append(out, r)
 		}
 	}
@@ -509,7 +551,9 @@ func (m *Module) declare() {
 			"name":    {Type: ontology.String, Name: "Name", NameZh: "姓名"},
 			"phone":   {Type: ontology.String, Sensitivity: ontology.Contact},
 			"account": {Type: ontology.Ref, To: "sales:account"},
+			"type":    {Type: ontology.Enum, Values: []string{"contact", "partner"}, Description: "Whether the person is a contact at the account or a partner who works with the rep."},
 		},
+		VariantBy: "type",
 		Search: func(_ context.Context, c Caller, q ontology.Query) ([]*Stakeholder, error) {
 			defer m.locked()()
 			var rows []*Stakeholder
@@ -545,6 +589,7 @@ func (m *Module) declare() {
 			"band":    {Type: ontology.Enum, Values: []string{"A", "B", "C"}, Derived: true, Sources: true},
 			"notes":   {Type: ontology.Text},
 		},
+		TextSearch: []string{"name"},
 		Links: map[string]ontology.Link{
 			"stakeholders": {To: "sales:stakeholder", Many: true, Properties: map[string]ontology.Property{"role": {Type: ontology.Enum}}},
 			"records":      {To: "sales:record", Many: true},
@@ -563,6 +608,17 @@ func (m *Module) declare() {
 				}
 			}
 			return search(rows, func(d *Deal) string { return d.ID }, m.dealFacts, q), nil
+		},
+		Count: func(_ context.Context, c Caller, q ontology.Query, limit int) (int, error) {
+			defer m.locked()()
+			var rows []*Deal
+			for _, d := range m.deals {
+				if m.dealVisible(c, d) {
+					rows = append(rows, d)
+				}
+			}
+			q.Limit = limit
+			return min(len(search(rows, func(d *Deal) string { return d.ID }, m.dealFacts, q)), limit), nil
 		},
 		Get: func(_ context.Context, c Caller, id string) (*Deal, error) {
 			defer m.locked()()
@@ -689,7 +745,7 @@ func (m *Module) declare() {
 	})
 	ontology.AddObject(reg, ontology.ObjectType[Caller, *Ticket]{
 		Name: "ticket", Label: "Ticket", LabelZh: "工单", Title: "title",
-		Properties: map[string]ontology.Property{"title": {Type: ontology.String}, "work_item": {Type: ontology.Ref, To: "collab:work_item"}},
+		Properties: map[string]ontology.Property{"title": {Type: ontology.String}, "work_item": {Type: ontology.Ref, To: "collab:work_item", Description: "The collab work item this ticket mirrors."}},
 		Search: func(_ context.Context, c Caller, q ontology.Query) ([]*Ticket, error) {
 			defer m.locked()()
 			var rows []*Ticket
@@ -710,11 +766,28 @@ func (m *Module) declare() {
 			return nil, ontology.ErrNotFound
 		},
 		View: func(_ context.Context, _ Caller, t *Ticket) ontology.Object {
-			return ontology.Object{ID: t.ID, Title: t.Title, Revision: 1, Properties: map[string]any{"title": t.Title}}
+			props := map[string]any{"title": t.Title}
+			if t.WorkItem != "" {
+				props["work_item"] = t.WorkItem
+			}
+			return ontology.Object{ID: t.ID, Title: t.Title, Revision: 1, Properties: props}
 		},
 	})
 	m.declareActions()
 	reg.AddEvent("deal.stage_changed", "deal")
+}
+
+// matchText reports whether one of a search's text properties holds its q.
+func matchText(q ontology.Query, facts map[string]any) bool {
+	if q.Q == "" {
+		return true
+	}
+	for _, name := range q.TextSearch {
+		if v, ok := facts[name].(string); ok && strings.Contains(strings.ToLower(v), strings.ToLower(q.Q)) {
+			return true
+		}
+	}
+	return false
 }
 
 func touches(f ontology.Filter, props ...string) bool {

@@ -61,7 +61,18 @@ type Property struct {
 	Sensitivity Sensitivity `json:"sensitivity,omitempty"`
 	Derived     bool        `json:"derived,omitempty"`
 	Sources     bool        `json:"sources,omitempty"`
+	// Description is one English sentence on what it means, for agents.
+	Description string `json:"description,omitempty"`
+	// Variant, on a tenant property only, names the value of its type's
+	// VariantBy property that the objects carrying it have.
+	Variant string `json:"variant,omitempty"`
 }
+
+// AnyType is a ref's To for a reference to any object in any module.
+const AnyType = "*"
+
+// MaxDescription is the longest a property's or parameter's description may be.
+const MaxDescription = 300
 
 // Param is one parameter of an action type.
 type Param struct {
@@ -72,6 +83,7 @@ type Param struct {
 	To          string      `json:"to,omitempty"`
 	Sensitivity Sensitivity `json:"sensitivity,omitempty"`
 	Required    bool        `json:"required,omitempty"`
+	Description string      `json:"description,omitempty"`
 	// Label promises that the action's effect doesn't depend on the value, so a
 	// tenant layer may add values to it. The module's own tests keep the promise.
 	Label bool `json:"label,omitempty"`
@@ -95,6 +107,11 @@ type ObjectTypeInfo struct {
 	Implements  []string            `json:"implements"`
 	Properties  map[string]Property `json:"properties"`
 	Links       map[string]Link     `json:"links"`
+	// TextSearch lists the core string and text properties a search's q matches.
+	TextSearch []string `json:"text_search,omitempty"`
+	// VariantBy names the core enum property whose value says which tenant
+	// properties (their Variant) an object carries.
+	VariantBy string `json:"variant_by,omitempty"`
 }
 
 // ActionTypeInfo is an action type as the descriptor shows it.
@@ -122,7 +139,10 @@ type Event struct {
 
 // Descriptor is what GET /v1/ontology answers.
 type Descriptor struct {
-	Module      string                    `json:"module"`
+	Module string `json:"module"`
+	// ToolPrefix is set only in <prefix>_describe's answer: the prefix of the
+	// module's tools, which read its references.
+	ToolPrefix  string                    `json:"tool_prefix,omitempty"`
 	Version     int                       `json:"version"`
 	ObjectTypes map[string]ObjectTypeInfo `json:"object_types"`
 	ActionTypes map[string]ActionTypeInfo `json:"action_types"`

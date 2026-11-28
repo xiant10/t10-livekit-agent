@@ -955,7 +955,8 @@ func TestToolList(t *testing.T) {
 	for _, tool := range w.m.Registry.Tools() {
 		names = append(names, tool.Name+"="+tool.Action)
 	}
-	want := []string{"sales_describe=sales:read", "sales_search=sales:read", "sales_get=sales:read", "sales_propose=sales:propose", "sales_act=sales:act"}
+	want := []string{"sales_describe=sales:read", "sales_search=sales:read", "sales_get=sales:read", "sales_links=sales:read", "sales_propose=sales:propose",
+		"sales_activity=sales:read", "sales_withdraw=sales:propose", "sales_act=sales:act"}
 	if !reflect.DeepEqual(names, want) {
 		t.Fatalf("tools: %v", names)
 	}
@@ -978,8 +979,8 @@ func TestToolList(t *testing.T) {
 			t.Fatal("x_act with only a never action")
 		}
 	}
-	if len(reg.Tools()) != 4 {
-		t.Fatalf("want 4 tools, got %d", len(reg.Tools()))
+	if len(reg.Tools()) != 7 {
+		t.Fatalf("want 7 tools, got %d", len(reg.Tools()))
 	}
 }
 

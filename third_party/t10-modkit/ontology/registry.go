@@ -52,6 +52,10 @@ type Options[C any] struct {
 	// contract's *Error. Without it, or when it answers another error, an error
 	// that isn't an *Error answers 500 unavailable.
 	Errors func(error) error
+	// Titles names other modules' objects for the references in answers, such
+	// as auth:user ones, from what the module already holds. A reference it
+	// can't name is left out of the map. Optional.
+	Titles func(ctx context.Context, c C, refs []string) map[string]string
 	// Now is the clock, time.Now by default.
 	Now func() time.Time
 }
@@ -111,6 +115,11 @@ type ObjectType[C, R any] struct {
 	Links      map[string]Link
 	// DefaultSort orders a search with no sort. Without one, objects come by ID.
 	DefaultSort Sort
+	// TextSearch lists the string and text properties a search's q matches,
+	// and VariantBy the enum property that says which tenant properties an
+	// object carries (see Property.Variant).
+	TextSearch []string
+	VariantBy  string
 
 	// Search answers up to q.Limit+1 records in q.Sort's order after q.After,
 	// with the caller's scope applied before sorting and paging. It may refuse
@@ -126,6 +135,9 @@ type ObjectType[C, R any] struct {
 	// Sources answer the references a derived property's value came from,
 	// newest first, limited to records the caller may see.
 	Sources func(ctx context.Context, c C, r R, property string) ([]string, error)
+	// Count answers how many records match q's filter and text in the caller's
+	// scope, stopping at limit. Without it the registry pages Search to count.
+	Count func(ctx context.Context, c C, q Query, limit int) (int, error)
 }
 
 // Input is what an action is applied with.
@@ -160,6 +172,9 @@ type Undoing struct {
 	ID      string
 	Object  string
 	Payload json.RawMessage
+	// Agent is set when an agent undoes it for the person, through
+	// <prefix>_withdraw, for the audit record.
+	Agent string
 }
 
 // ActionType declares one action over the module's command path. R is the
@@ -200,6 +215,7 @@ type objectEntry[C any] struct {
 	view        func(context.Context, C, any) Object
 	follow      func(context.Context, C, any, string, Page) ([]LinkRow, error)
 	sources     func(context.Context, C, any, string) ([]string, error)
+	count       func(context.Context, C, Query, int) (int, error)
 	record      string // the record type's name, for AddAction's check
 }
 
@@ -245,8 +261,10 @@ func AddObject[C, R any](reg *Registry[C], t ObjectType[C, R]) {
 	}
 	e := &objectEntry[C]{
 		info: ObjectTypeInfo{Label: t.Label, LabelZh: t.LabelZh, Description: t.Description, Title: t.Title,
-			Implements: nonNil(t.Implements), Properties: nonNilMap(t.Properties), Links: nonNilMap(t.Links)},
+			Implements: nonNil(t.Implements), Properties: nonNilMap(t.Properties), Links: nonNilMap(t.Links),
+			TextSearch: t.TextSearch, VariantBy: t.VariantBy},
 		defaultSort: t.DefaultSort,
+		count:       t.Count,
 		record:      fmt.Sprintf("%T", *new(R)),
 		search: func(ctx context.Context, c C, q Query) ([]any, error) {
 			rows, err := t.Search(ctx, c, q)

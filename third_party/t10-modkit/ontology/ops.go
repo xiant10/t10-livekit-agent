@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/xiant10/t10-modkit/ids"
@@ -40,6 +42,27 @@ type ObjectAnswer struct {
 	Actions    []ActionState       `json:"actions"`
 	Link       map[string]any      `json:"link,omitempty"`
 	Sources    map[string][]string `json:"sources,omitempty"`
+	// Titles names the objects its reference properties point at, where the
+	// module can name them and the caller may see them.
+	Titles map[string]string `json:"titles,omitempty"`
+	// Links is set only in <prefix>_get's answer: each link's total and first
+	// objects.
+	Links map[string]LinkSummary `json:"links,omitempty"`
+}
+
+// LinkSummary is one link of an object as <prefix>_get shows it.
+type LinkSummary struct {
+	Total       int        `json:"total"`
+	TotalCapped bool       `json:"total_capped,omitempty"`
+	Objects     []LinkItem `json:"objects"`
+	Error       string     `json:"error,omitempty"`
+}
+
+// LinkItem is one linked object in a LinkSummary.
+type LinkItem struct {
+	Ref   string         `json:"ref"`
+	Title string         `json:"title,omitempty"`
+	Link  map[string]any `json:"link,omitempty"`
 }
 
 // Resolved is one object in a resolve answer.
@@ -54,7 +77,14 @@ type Resolved struct {
 type SearchAnswer struct {
 	Objects    []ObjectAnswer `json:"objects"`
 	NextCursor string         `json:"next_cursor,omitempty"`
+	// Total is how many match in the caller's scope, whatever the page, up to
+	// MaxTotal; TotalCapped says there are more.
+	Total       int  `json:"total"`
+	TotalCapped bool `json:"total_capped"`
 }
+
+// MaxTotal is where a search's total stops counting.
+const MaxTotal = 1000
 
 // ActionRequest is the body of validate and apply.
 type ActionRequest struct {
@@ -193,12 +223,122 @@ func (r *Registry[C]) answer(ctx context.Context, c C, d Descriptor, objectType 
 		props = map[string]any{}
 	}
 	title := o.Title
+	all := d.Properties(objectType)
+	props = dropOtherVariants(props, all, t.info.VariantBy)
 	if IsAgent(ctx) {
-		all := d.Properties(objectType)
 		props = mask(props, all)
 		title = maskTitle(title, all[t.info.Title])
 	}
 	return ObjectAnswer{Ref: r.ref(objectType, o.ID), Type: objectType, Title: title, Revision: o.Revision, Properties: props, Actions: r.states(ctx, c, objectType, rec)}
+}
+
+// dropOtherVariants leaves out the properties of variants the object isn't.
+func dropOtherVariants(values map[string]any, props map[string]Property, variantBy string) map[string]any {
+	if variantBy == "" {
+		return values
+	}
+	is, _ := values[variantBy].(string)
+	out := make(map[string]any, len(values))
+	for k, v := range values {
+		if variant := props[k].Variant; variant != "" && variant != is {
+			continue
+		}
+		out[k] = v
+	}
+	return out
+}
+
+// leanActions is an agent's actions list in a search or link answer: only
+// what the person may do now, among what an agent may propose or act on.
+func (r *Registry[C]) leanActions(states []ActionState) []ActionState {
+	out := []ActionState{}
+	for _, s := range states {
+		if s.Allowed && r.actions[s.Action].info.Agent != Never {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// agentActions is an agent's actions list in a get answer: every action an
+// agent may propose or act on, with whether it's allowed now and why not.
+func (r *Registry[C]) agentActions(states []ActionState) []ActionState {
+	out := []ActionState{}
+	for _, s := range states {
+		if r.actions[s.Action].info.Agent != Never {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// fillTitles names the objects the answers' reference properties point at:
+// the module's own through their type's Get, as the caller may see them, and
+// other modules' through the module's Titles. What can't be named is left out.
+func (r *Registry[C]) fillTitles(ctx context.Context, c C, d Descriptor, answers []*ObjectAnswer) {
+	var own, other []string
+	seen := map[string]bool{}
+	for _, a := range answers {
+		props := d.Properties(a.Type)
+		for name, v := range a.Properties {
+			ref, ok := v.(string)
+			if !ok || props[name].Type != Ref || seen[ref] {
+				continue
+			}
+			module, _, _, ok := SplitRef(ref)
+			if !ok {
+				continue
+			}
+			seen[ref] = true
+			if module == r.opts.Module {
+				own = append(own, ref)
+			} else {
+				other = append(other, ref)
+			}
+		}
+	}
+	titles := r.titlesOf(ctx, c, d, own, other)
+	for _, a := range answers {
+		for _, v := range a.Properties {
+			if ref, ok := v.(string); ok && titles[ref] != "" {
+				if a.Titles == nil {
+					a.Titles = map[string]string{}
+				}
+				a.Titles[ref] = titles[ref]
+			}
+		}
+	}
+}
+
+// titlesOf names own references through Get and others through Titles.
+func (r *Registry[C]) titlesOf(ctx context.Context, c C, d Descriptor, own, other []string) map[string]string {
+	titles := map[string]string{}
+	for _, ref := range own {
+		_, objectType, id, _ := SplitRef(ref)
+		t, ok := r.types[objectType]
+		if !ok {
+			continue
+		}
+		rec, err := t.get(ctx, c, id)
+		if err != nil {
+			continue
+		}
+		title := t.view(ctx, c, rec).Title
+		if IsAgent(ctx) {
+			title = maskTitle(title, d.Properties(objectType)[t.info.Title])
+		}
+		if title != "" {
+			titles[ref] = title
+		}
+	}
+	if len(other) > 0 && r.opts.Titles != nil {
+		for ref, title := range r.opts.Titles(ctx, c, other) {
+			if title != "" && slices.Contains(other, ref) {
+				titles[ref] = title
+			}
+		}
+	}
+	return titles
 }
 
 func (r *Registry[C]) describe(ctx context.Context, c C) (Descriptor, *Error) {
@@ -228,6 +368,10 @@ func (r *Registry[C]) GetObject(ctx context.Context, c C, objectType, id, source
 		return ObjectAnswer{}, r.asError(err)
 	}
 	out := r.answer(ctx, c, d, objectType, rec)
+	r.fillTitles(ctx, c, d, []*ObjectAnswer{&out})
+	if IsAgent(ctx) {
+		out.Actions = r.agentActions(out.Actions)
+	}
 	if sources != "" {
 		refs, err := t.sources(ctx, c, rec, sources)
 		if err != nil {
@@ -249,7 +393,7 @@ func (r *Registry[C]) Search(ctx context.Context, c C, objectType string, body [
 		return SearchAnswer{}, e
 	}
 	props := d.Properties(objectType)
-	q, e := DecodeSearch(body, props, t.defaultSort, IsAgent(ctx))
+	q, e := DecodeSearch(body, props, t.defaultSort, IsAgent(ctx), t.info.TextSearch)
 	if e != nil {
 		return SearchAnswer{}, e
 	}
@@ -264,9 +408,14 @@ func (r *Registry[C]) Search(ctx context.Context, c C, objectType string, body [
 	}
 	var last Object
 	for _, rec := range rows {
-		out.Objects = append(out.Objects, r.answer(ctx, c, d, objectType, rec))
+		o := r.answer(ctx, c, d, objectType, rec)
+		if IsAgent(ctx) {
+			o.Actions = r.leanActions(o.Actions)
+		}
+		out.Objects = append(out.Objects, o)
 		last = t.view(ctx, c, rec)
 	}
+	r.fillTitles(ctx, c, d, pointers(out.Objects))
 	if more {
 		var value any
 		if q.Sort.Property != "" {
@@ -274,7 +423,34 @@ func (r *Registry[C]) Search(ctx context.Context, c C, objectType string, body [
 		}
 		out.NextCursor = encodeCursor(q.Sort, value, last.ID)
 	}
+	if q.After == nil && !more {
+		out.Total = len(out.Objects)
+	} else if out.Total, err = r.count(ctx, c, t, q); err != nil {
+		return SearchAnswer{}, r.asError(err)
+	}
+	out.TotalCapped = out.Total > MaxTotal
+	out.Total = min(out.Total, MaxTotal)
 	return out, nil
+}
+
+// count is how many records match a search in the caller's scope, up to one
+// past MaxTotal: the type's Count, or else its Search paged from the start.
+func (r *Registry[C]) count(ctx context.Context, c C, t *objectEntry[C], q Query) (int, error) {
+	q.After = nil
+	if t.count != nil {
+		return t.count(ctx, c, q, MaxTotal+1)
+	}
+	q.Limit = MaxTotal
+	rows, err := t.search(ctx, c, q)
+	return len(rows), err
+}
+
+func pointers(objects []ObjectAnswer) []*ObjectAnswer {
+	out := make([]*ObjectAnswer, len(objects))
+	for i := range objects {
+		out[i] = &objects[i]
+	}
+	return out
 }
 
 type linkCursor struct {
@@ -325,13 +501,20 @@ func (r *Registry[C]) Follow(ctx context.Context, c C, objectType, id, link stri
 	linkProps := d.LinkProperties(objectType, link)
 	module, target, _ := strings.Cut(l.To, ":")
 	out := SearchAnswer{Objects: []ObjectAnswer{}}
+	var foreign []string
+	if module != r.opts.Module {
+		for _, row := range rows {
+			foreign = append(foreign, row.Ref)
+		}
+	}
+	names := r.titlesOf(ctx, c, d, nil, foreign)
 	for _, row := range rows {
 		values := row.Link
 		if IsAgent(ctx) {
 			values = mask(values, linkProps)
 		}
 		if module != r.opts.Module {
-			out.Objects = append(out.Objects, ObjectAnswer{Ref: row.Ref, Type: target, Properties: map[string]any{}, Actions: []ActionState{}, Link: values})
+			out.Objects = append(out.Objects, ObjectAnswer{Ref: row.Ref, Type: target, Title: names[row.Ref], Properties: map[string]any{}, Actions: []ActionState{}, Link: values})
 			continue
 		}
 		linked, err := r.types[target].get(ctx, c, row.ID)
@@ -342,9 +525,13 @@ func (r *Registry[C]) Follow(ctx context.Context, c C, objectType, id, link stri
 			continue
 		}
 		o := r.answer(ctx, c, d, target, linked)
+		if IsAgent(ctx) {
+			o.Actions = r.leanActions(o.Actions)
+		}
 		o.Link = values
 		out.Objects = append(out.Objects, o)
 	}
+	r.fillTitles(ctx, c, d, pointers(out.Objects))
 	if more && len(rows) > 0 {
 		last := rows[len(rows)-1]
 		after := last.ID
@@ -353,7 +540,54 @@ func (r *Registry[C]) Follow(ctx context.Context, c C, objectType, id, link stri
 		}
 		out.NextCursor = encodeBase64JSON(linkCursor{Link: link, ID: after})
 	}
+	if p.After == "" && !more {
+		out.Total = len(out.Objects)
+	} else {
+		all, err := t.follow(ctx, c, rec, link, Page{Limit: MaxTotal})
+		if err != nil {
+			return SearchAnswer{}, r.asError(err)
+		}
+		out.Total = len(all)
+	}
+	out.TotalCapped = out.Total > MaxTotal
+	out.Total = min(out.Total, MaxTotal)
 	return out, nil
+}
+
+// LinkLimit is how many objects of each link <prefix>_get shows.
+const LinkLimit = 5
+
+// linkSummaries are an object's links as <prefix>_get shows them: each link's
+// total and first objects, read concurrently. A link that fails says so.
+func (r *Registry[C]) linkSummaries(ctx context.Context, c C, objectType, id string) map[string]LinkSummary {
+	links := r.types[objectType].info.Links
+	if len(links) == 0 {
+		return nil
+	}
+	out := make(map[string]LinkSummary, len(links))
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for name := range links {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			page, err := r.Follow(ctx, c, objectType, id, name, LinkLimit, "")
+			s := LinkSummary{Objects: []LinkItem{}}
+			if err != nil {
+				s.Error = asError(r.asError(err)).Code
+			} else {
+				s.Total, s.TotalCapped = page.Total, page.TotalCapped
+				for _, o := range page.Objects {
+					s.Objects = append(s.Objects, LinkItem{Ref: o.Ref, Title: o.Title, Link: o.Link})
+				}
+			}
+			mu.Lock()
+			out[name] = s
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	return out
 }
 
 // Resolve answers the references the caller can see, in the order given, and
@@ -621,12 +855,23 @@ func (r *Registry[C]) replay(ctx context.Context, c C, name string, req ActionRe
 
 // Undo undoes an applied action, for the person it was applied for only.
 func (r *Registry[C]) Undo(ctx context.Context, c C, id string) (ApplyAnswer, error) {
+	return r.undo(ctx, c, id, "")
+}
+
+// UndoForAgent undoes, for the person, an action an agent applied for them
+// through <prefix>_act; anything else, such as what they applied themselves,
+// is ErrNotFound. agent names the agent undoing it, for the audit.
+func (r *Registry[C]) UndoForAgent(ctx context.Context, c C, id, agent string) (ApplyAnswer, error) {
+	return r.undo(ctx, c, id, agent)
+}
+
+func (r *Registry[C]) undo(ctx context.Context, c C, id, agent string) (ApplyAnswer, error) {
 	who := r.opts.Who(c)
 	if r.opts.Undo == nil {
 		return ApplyAnswer{}, ErrNotFound
 	}
 	entry, err := r.opts.Undo.GetUndo(ctx, who.Tenant, id)
-	if err != nil || entry.User != who.User {
+	if err != nil || entry.User != who.User || (agent != "" && entry.Agent == "") {
 		return ApplyAnswer{}, ErrNotFound
 	}
 	a, ok := r.actions[entry.Action]
@@ -649,7 +894,7 @@ func (r *Registry[C]) Undo(ctx context.Context, c C, id string) (ApplyAnswer, er
 		}
 		started = err == nil
 	}
-	res, err := a.revert(ctx, c, Undoing{ID: entry.ID, Object: entry.Object, Payload: entry.Payload})
+	res, err := a.revert(ctx, c, Undoing{ID: entry.ID, Object: entry.Object, Payload: entry.Payload, Agent: agent})
 	if errors.Is(err, ErrUndone) {
 		// Its change was written before: the undo is done.
 		_ = r.opts.Undo.FinishUndo(context.WithoutCancel(ctx), who.Tenant, id)

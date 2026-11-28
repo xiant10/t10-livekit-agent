@@ -127,7 +127,10 @@
                 "to": "sales:ticket",
                 "many": true
               }
-            }
+            },
+            "text_search": [
+              "name"
+            ]
           },
           "item": {
             "label": "Meeting or to-do",
@@ -198,9 +201,18 @@
               "phone": {
                 "type": "string",
                 "sensitivity": "contact"
+              },
+              "type": {
+                "type": "enum",
+                "values": [
+                  "contact",
+                  "partner"
+                ],
+                "description": "Whether the person is a contact at the account or a partner who works with the rep."
               }
             },
-            "links": {}
+            "links": {},
+            "variant_by": "type"
           },
           "ticket": {
             "label": "Ticket",
@@ -213,7 +225,8 @@
               },
               "work_item": {
                 "type": "ref",
-                "to": "collab:work_item"
+                "to": "collab:work_item",
+                "description": "The collab work item this ticket mirrors."
               }
             },
             "links": {}
@@ -497,7 +510,10 @@
                 "to": "sales:ticket",
                 "many": true
               }
-            }
+            },
+            "text_search": [
+              "name"
+            ]
           },
           "item": {
             "label": "Meeting or to-do",
@@ -568,9 +584,18 @@
               "phone": {
                 "type": "string",
                 "sensitivity": "contact"
+              },
+              "type": {
+                "type": "enum",
+                "values": [
+                  "contact",
+                  "partner"
+                ],
+                "description": "Whether the person is a contact at the account or a partner who works with the rep."
               }
             },
-            "links": {}
+            "links": {},
+            "variant_by": "type"
           },
           "ticket": {
             "label": "Ticket",
@@ -583,7 +608,8 @@
               },
               "work_item": {
                 "type": "ref",
-                "to": "collab:work_item"
+                "to": "collab:work_item",
+                "description": "The collab work item this ticket mirrors."
               }
             },
             "links": {}
@@ -785,10 +811,15 @@
                 "action": "ticket.send",
                 "allowed": true
               }
-            ]
+            ],
+            "titles": {
+              "sales:account:acc_0001": "Example Works"
+            }
           }
         ],
-        "next_cursor": "eyJzIjoiYW1vdW50IiwiZCI6dHJ1ZSwidiI6MTIwMDAwMDAsImlkIjoiZGVhbF8wMDAyIn0"
+        "next_cursor": "eyJzIjoiYW1vdW50IiwiZCI6dHJ1ZSwidiI6MTIwMDAwMDAsImlkIjoiZGVhbF8wMDAyIn0",
+        "total": 2,
+        "total_capped": false
       }
     },
     {
@@ -828,7 +859,10 @@
             "action": "ticket.send",
             "allowed": true
           }
-        ]
+        ],
+        "titles": {
+          "sales:account:acc_0001": "Example Works"
+        }
       }
     },
     {
@@ -855,14 +889,20 @@
             "properties": {
               "account": "sales:account:acc_0001",
               "name": "Wang",
-              "phone": "13800000000"
+              "phone": "13800000000",
+              "type": "contact"
             },
             "actions": [],
             "link": {
               "role": "决策人"
+            },
+            "titles": {
+              "sales:account:acc_0001": "Example Works"
             }
           }
-        ]
+        ],
+        "total": 1,
+        "total_capped": false
       }
     },
     {
@@ -968,7 +1008,7 @@
           ]
         },
         "undo": {
-          "id": "undo_aa14bac53e79a961ba3ffba940f52ad2",
+          "id": "undo_9e4e23f682050b9693bc84d41434e234",
           "expires_at": "2026-11-27T08:00:00Z"
         }
       }
@@ -1015,13 +1055,16 @@
           "score": [
             "sales:record:rec_0007"
           ]
+        },
+        "titles": {
+          "sales:account:acc_0001": "Example Works"
         }
       }
     },
     {
       "module": "sales",
       "method": "POST",
-      "path": "/v1/undo/undo_aa14bac53e79a961ba3ffba940f52ad2",
+      "path": "/v1/undo/undo_9e4e23f682050b9693bc84d41434e234",
       "body": "{}",
       "status": 200,
       "response": {
@@ -1069,9 +1112,10 @@
       "response": {
         "proposals": [
           {
-            "id": "proposal_ffc197efb2d44063a7b46d67c7aa737e",
+            "id": "proposal_a0725200098eef99f73b37f287b196b0",
             "action": "ticket.send",
             "object": "sales:deal:deal_0002",
+            "revision": 3,
             "params": {
               "title": "Visit"
             },
@@ -1080,9 +1124,10 @@
             "expires_at": "2026-12-03T08:01:00Z"
           },
           {
-            "id": "proposal_0ed58a0bb915b2419dcea3beecb29216",
+            "id": "proposal_b4807702607a788744e0afa50b0b5648",
             "action": "ticket.send",
             "object": "sales:deal:deal_0002",
+            "revision": 3,
             "params": {
               "title": "Quote"
             },
@@ -1096,7 +1141,7 @@
     {
       "module": "sales",
       "method": "POST",
-      "path": "/v1/proposals/proposal_0ed58a0bb915b2419dcea3beecb29216/confirm",
+      "path": "/v1/proposals/proposal_b4807702607a788744e0afa50b0b5648/confirm",
       "body": "{\"params\":{\"title\":\"Quote, revised\"}}",
       "status": 200,
       "response": {
@@ -1139,11 +1184,11 @@
     {
       "module": "sales",
       "method": "POST",
-      "path": "/v1/proposals/proposal_ffc197efb2d44063a7b46d67c7aa737e/dismiss",
+      "path": "/v1/proposals/proposal_a0725200098eef99f73b37f287b196b0/dismiss",
       "body": "{}",
       "status": 200,
       "response": {
-        "id": "proposal_ffc197efb2d44063a7b46d67c7aa737e",
+        "id": "proposal_a0725200098eef99f73b37f287b196b0",
         "status": "dismissed"
       }
     }
@@ -1358,6 +1403,9 @@
                 "type": "enum"
               }
             },
+            "text_search": [
+              "name"
+            ],
             "title": "name"
           },
           "item": {
@@ -1429,9 +1477,18 @@
               "phone": {
                 "sensitivity": "contact",
                 "type": "string"
+              },
+              "type": {
+                "description": "Whether the person is a contact at the account or a partner who works with the rep.",
+                "type": "enum",
+                "values": [
+                  "contact",
+                  "partner"
+                ]
               }
             },
-            "title": "name"
+            "title": "name",
+            "variant_by": "type"
           },
           "ticket": {
             "implements": [],
@@ -1443,6 +1500,7 @@
                 "type": "string"
               },
               "work_item": {
+                "description": "The collab work item this ticket mirrors.",
                 "to": "collab:work_item",
                 "type": "ref"
               }
@@ -1555,9 +1613,14 @@
             "ref": "sales:deal:deal_0002",
             "revision": 1,
             "title": "Line 2 upgrade",
+            "titles": {
+              "sales:account:acc_0001": "Example Works"
+            },
             "type": "deal"
           }
-        ]
+        ],
+        "total": 2,
+        "total_capped": false
       }
     },
     {
@@ -1599,6 +1662,9 @@
         "ref": "sales:deal:deal_0002",
         "revision": 1,
         "title": "Line 2 upgrade",
+        "titles": {
+          "sales:account:acc_0001": "Example Works"
+        },
         "type": "deal"
       }
     },
@@ -1633,14 +1699,20 @@
             "properties": {
               "account": "sales:account:acc_0001",
               "name": "Wang",
-              "phone": "13800000000"
+              "phone": "13800000000",
+              "type": "contact"
             },
             "ref": "sales:stakeholder:sh_0004",
             "revision": 1,
             "title": "Wang",
+            "titles": {
+              "sales:account:acc_0001": "Example Works"
+            },
             "type": "stakeholder"
           }
-        ]
+        ],
+        "total": 1,
+        "total_capped": false
       }
     },
     {
@@ -1784,7 +1856,7 @@
         },
         "undo": {
           "expires_at": "2026-11-27T08:00:00Z",
-          "id": "undo_aa14bac53e79a961ba3ffba940f52ad2"
+          "id": "undo_9e4e23f682050b9693bc84d41434e234"
         }
       }
     },
@@ -1833,6 +1905,9 @@
           ]
         },
         "title": "Line 2 upgrade",
+        "titles": {
+          "sales:account:acc_0001": "Example Works"
+        },
         "type": "deal"
       }
     },
@@ -1841,7 +1916,7 @@
       "op": "undo",
       "token": "person",
       "args": {
-        "id": "undo_aa14bac53e79a961ba3ffba940f52ad2",
+        "id": "undo_9e4e23f682050b9693bc84d41434e234",
         "module": "sales"
       },
       "result": {
@@ -1895,22 +1970,24 @@
             "agent": "agent:fixture",
             "created_at": "2026-11-26T08:01:00Z",
             "expires_at": "2026-12-03T08:01:00Z",
-            "id": "proposal_ffc197efb2d44063a7b46d67c7aa737e",
+            "id": "proposal_a0725200098eef99f73b37f287b196b0",
             "object": "sales:deal:deal_0002",
             "params": {
               "title": "Visit"
-            }
+            },
+            "revision": 3
           },
           {
             "action": "ticket.send",
             "agent": "agent:fixture",
             "created_at": "2026-11-26T08:00:00Z",
             "expires_at": "2026-12-03T08:00:00Z",
-            "id": "proposal_0ed58a0bb915b2419dcea3beecb29216",
+            "id": "proposal_b4807702607a788744e0afa50b0b5648",
             "object": "sales:deal:deal_0002",
             "params": {
               "title": "Quote"
-            }
+            },
+            "revision": 3
           }
         ]
       }
@@ -1925,7 +2002,7 @@
             "title": "Quote, revised"
           }
         },
-        "id": "proposal_0ed58a0bb915b2419dcea3beecb29216",
+        "id": "proposal_b4807702607a788744e0afa50b0b5648",
         "module": "sales"
       },
       "result": {
@@ -1970,7 +2047,7 @@
       "op": "dismiss",
       "token": "person",
       "args": {
-        "id": "proposal_ffc197efb2d44063a7b46d67c7aa737e",
+        "id": "proposal_a0725200098eef99f73b37f287b196b0",
         "module": "sales"
       },
       "result": {}

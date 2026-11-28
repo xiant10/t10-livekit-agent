@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Op is a filter condition's operator.
@@ -53,7 +55,14 @@ type Query struct {
 	After  *Position
 	// Agent is set for an agent's search, through the tools.
 	Agent bool
+	// Q is free text that must be in at least one of TextSearch's properties,
+	// ignoring case. Empty when the search has none.
+	Q          string
+	TextSearch []string
 }
+
+// MaxQ is the longest a search's q may be.
+const MaxQ = 200
 
 // MaxLimit is the most objects one page holds, and DefaultLimit the number without a limit.
 const (
@@ -69,6 +78,7 @@ type searchBody struct {
 	} `json:"sort"`
 	Limit  *int   `json:"limit"`
 	Cursor string `json:"cursor"`
+	Q      string `json:"q"`
 }
 
 func invalid(format string, args ...any) *Error {
@@ -79,7 +89,9 @@ func invalid(format string, args ...any) *Error {
 // core's and tenant layer's) and returns the query. For an agent, a filter or
 // sort on a property with a sensitivity is ErrFilterNotAllowed, whatever the
 // person's own view, so an agent can't learn a masked value from what matches.
-func DecodeSearch(raw []byte, props map[string]Property, defaultSort Sort, agent bool) (Query, *Error) {
+// textSearch is the type's TextSearch, which q matches; q on a type without one
+// is ErrFilterNotAllowed.
+func DecodeSearch(raw []byte, props map[string]Property, defaultSort Sort, agent bool, textSearch []string) (Query, *Error) {
 	var body searchBody
 	if len(bytes.TrimSpace(raw)) > 0 {
 		d := json.NewDecoder(bytes.NewReader(raw))
@@ -112,6 +124,20 @@ func DecodeSearch(raw []byte, props map[string]Property, defaultSort Sort, agent
 			return Query{}, err
 		}
 		q.Filter = &f
+	}
+	if q.Q = strings.TrimSpace(body.Q); q.Q != "" {
+		if len(textSearch) == 0 {
+			return Query{}, Fail(http.StatusBadRequest, ErrFilterNotAllowed.Code, "this type has no text search")
+		}
+		if utf8.RuneCountInString(q.Q) > MaxQ {
+			return Query{}, invalid("q is at most %d characters", MaxQ)
+		}
+		// Never a sensitive property for an agent, whatever text_search says.
+		for _, name := range textSearch {
+			if !agent || props[name].Sensitivity == "" {
+				q.TextSearch = append(q.TextSearch, name)
+			}
+		}
 	}
 	if body.Cursor != "" {
 		pos, err := decodeCursor(body.Cursor, q.Sort, props)
@@ -226,7 +252,7 @@ func decodeValue(raw json.RawMessage, p Param) (any, string) {
 		return s, ""
 	case Ref:
 		s, ok := v.(string)
-		if !ok || !refPattern.MatchString(s) || (p.To != "" && !hasPrefix(s, p.To+":")) {
+		if !ok || !refPattern.MatchString(s) || (p.To != "" && p.To != AnyType && !hasPrefix(s, p.To+":")) {
 			return nil, "wrong_type"
 		}
 		return s, ""

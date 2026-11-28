@@ -35,7 +35,8 @@ import (
 var breaks = []string{"scope", "paging", "hidden", "unknown-type", "resolve", "delegated", "forbidden", "wrong-state", "stale",
 	"replay", "undo-owner", "undo-list", "undo-conflict", "tier", "undoable", "tenant-action", "label", "events", "interface",
 	"tools-tenant", "agent-never", "agent-mask", "agent-filter", "agent-grant", "agent-data",
-	"agent-applies", "agent-apply", "agent-apply-never", "done-list", "done-owner", "done-delegated"}
+	"agent-applies", "agent-apply", "agent-apply-never", "done-list", "done-owner", "done-delegated",
+	"total", "agent-links", "agent-lean", "withdraw-owner"}
 
 type order struct {
 	ID, Building, State, Summary string
@@ -86,10 +87,21 @@ func main() {
 			"deadline": {Type: ontology.Timestamp},
 			"assignee": {Type: ontology.Ref, To: "auth:user"},
 		},
+		TextSearch: []string{"summary"},
+		Links:      map[string]ontology.Link{"watchers": {To: "auth:user", Many: true}},
+		Follow: func(_ context.Context, _ ledgermod.Caller, o *order, _ string, p ontology.Page) ([]ontology.LinkRow, error) {
+			// Its assignee watches it.
+			ref := "auth:user:" + o.Building
+			if p.After >= ref {
+				return []ontology.LinkRow{}, nil
+			}
+			return []ontology.LinkRow{{Ref: ref}}, nil
+		},
 		Search: func(_ context.Context, c ledgermod.Caller, q ontology.Query) ([]*order, error) {
 			var rows []*order
 			for _, o := range orders {
-				if (is("scope") || is("paging") || sees(c, o)) && (q.Filter == nil || matches(*q.Filter, o)) {
+				if (is("scope") || is("paging") || sees(c, o)) && (q.Filter == nil || matches(*q.Filter, o)) &&
+					(q.Q == "" || strings.Contains(strings.ToLower(o.Summary), strings.ToLower(q.Q))) {
 					rows = append(rows, o)
 				}
 			}
@@ -230,6 +242,9 @@ func breaking(rule string, next http.Handler) http.Handler {
 		case rule == "done-list" && path == "/v1/done" && status == 200:
 			// It forgets what agents did.
 			body = []byte(`{"done":[]}`)
+		case rule == "total" && strings.HasSuffix(path, "/search") && status == 200:
+			// It counts only the page.
+			edit(func() { v["total"] = len(v["objects"].([]any)) })
 		case rule == "undo-conflict" && v["error"] == "undo_conflict":
 			status, body = 200, []byte(`{"object":null}`)
 		case path == "/v1/ontology" && status == 200:
@@ -354,6 +369,24 @@ func tools(reg *ontology.Registry[ledgermod.Caller], rule string) http.Handler {
 			delete(args, "type")
 			body, _ := json.Marshal(args)
 			result = asData(reg.Search(ctx, c, objectType, body))
+		case rule == "agent-links" && t.Name == "sales_get":
+			// It answers the object without its links.
+			var ref string
+			_ = json.Unmarshal(args["ref"], &ref)
+			_, objectType, id, _ := ontology.SplitRef(ref)
+			result = asData(reg.GetObject(ctx, c, objectType, id, ""))
+		case rule == "agent-lean" && t.Name == "sales_search":
+			// It answers every action, as a person's search does.
+			var objectType string
+			_ = json.Unmarshal(args["type"], &objectType)
+			delete(args, "type")
+			body, _ := json.Marshal(args)
+			result = asData(reg.Search(ctx, c, objectType, body))
+		case rule == "withdraw-owner" && t.Name == "sales_withdraw" && len(args["undo_id"]) > 0:
+			// It undoes whatever the person could undo, not only what an agent applied.
+			var id string
+			_ = json.Unmarshal(args["undo_id"], &id)
+			result = asData(reg.Undo(ctx, c, id))
 		case rule == "agent-apply-never" && t.Name == "sales_act":
 			var a struct {
 				Action, Object, RequestID string

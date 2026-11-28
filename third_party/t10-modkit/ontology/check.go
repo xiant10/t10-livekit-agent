@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode/utf8"
 )
 
 var (
@@ -46,6 +47,18 @@ func CheckCore(d Descriptor) error {
 		}
 		for prop, p := range t.Properties {
 			checkProperty(fail, name+"."+prop, prop, p, declared)
+			if p.Variant != "" {
+				fail("%s.%s: only a tenant property names a variant", name, prop)
+			}
+		}
+		for _, prop := range t.TextSearch {
+			p, ok := t.Properties[prop]
+			if !ok || (p.Type != String && p.Type != Text) || p.Sensitivity != "" {
+				fail("%s.text_search: %q isn't one of its string or text properties without a sensitivity", name, prop)
+			}
+		}
+		if t.VariantBy != "" && t.Properties[t.VariantBy].Type != Enum {
+			fail("%s.variant_by: %q isn't one of its enum properties", name, t.VariantBy)
 		}
 		for link, l := range t.Links {
 			if !keyPattern.MatchString(link) {
@@ -145,7 +158,7 @@ func checkProperty(fail func(string, ...any), where, name string, p Property, de
 	if (p.Type == Ref) != (p.To != "") {
 		fail("%s: a ref, and only a ref, names its target", where)
 	}
-	if p.Type == Ref && (!typeRefPattern.MatchString(p.To) || !declared(p.To)) {
+	if p.Type == Ref && p.To != AnyType && (!typeRefPattern.MatchString(p.To) || !declared(p.To)) {
 		fail("%s: %q isn't a declared type", where, p.To)
 	}
 	if p.Type != Enum && len(p.Values) > 0 {
@@ -158,6 +171,9 @@ func checkProperty(fail func(string, ...any), where, name string, p Property, de
 	}
 	if p.Sources && !p.Derived {
 		fail("%s: only a derived property has sources", where)
+	}
+	if utf8.RuneCountInString(p.Description) > MaxDescription {
+		fail("%s: its description is longer than %d characters", where, MaxDescription)
 	}
 }
 
@@ -196,6 +212,11 @@ func CheckTenant(core Descriptor, t Tenant) error {
 			continue
 		}
 		addProperties(name, layer.Properties, ot.Properties)
+		for prop, p := range layer.Properties {
+			if p.Variant != "" && ot.VariantBy == "" {
+				fail("%s.%s: names a variant, but %s has no variant_by", name, prop, name)
+			}
+		}
 		addValues(name, layer.Values, ot.Properties, layer.Properties)
 		for link, ll := range layer.Links {
 			cl, ok := ot.Links[link]

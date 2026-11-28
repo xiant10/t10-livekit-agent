@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/xiant10/t10-modkit/docsmcp"
 )
@@ -50,9 +51,10 @@ func (r *Registry[C]) agentApplies(ctx context.Context, tier Tier) bool {
 	return false
 }
 
-// Tools are the generated tools: describe, search, get and propose always, and
-// act exactly when the core declares an undoable or a propose action. Their
-// names, descriptions and schemas depend on no tenant.
+// Tools are the generated tools: describe, search, get, links, propose,
+// activity and withdraw always, and act exactly when the core declares an
+// undoable or a propose action. Their names, descriptions and schemas depend
+// on no tenant.
 func (r *Registry[C]) Tools() []Tool[C] {
 	p := r.opts.Prefix
 	read, propose, act := p+":read", p+":propose", p+":act"
@@ -60,15 +62,16 @@ func (r *Registry[C]) Tools() []Tool[C] {
 	tools := []Tool[C]{
 		{
 			Tool: docsmcp.Tool{Name: p + "_describe", Action: read, InputSchema: schema(nil, map[string]any{}),
-				Description: "Describe what this module holds for the user's company: its object types and what each is for, their properties (sensitive ones marked, and always masked for you), links, and the actions you may propose or take, with this company's own values such as stages and kinds. Call it before searching a type or proposing an action for the first time."},
+				Description: "Describe what this module holds for the user's company: its object types and what each is for, their properties with what each means (sensitive ones marked, and always masked for you), links, and the actions you may propose or take, with this company's own values such as stages and kinds. A property with a variant is only on objects whose variant_by property has that value. tool_prefix names the tools that read this module's references. Call it before searching a type or proposing an action for the first time."},
 			Run: r.toolDescribe,
 		},
 		{
 			Tool: docsmcp.Tool{Name: p + "_search", Action: read,
-				Description: "Search one object type, with the user's rights: only what they may see comes back, and sensitive values are masked. filter is one condition {property, op, value} or {and: [conditions]}; op is eq, in, lt, gt or contains (for text). You can't filter or sort on a sensitive property. Page with next_cursor.",
+				Description: "Search one object type, with the user's rights: only what they may see comes back, and sensitive values are masked. filter is one condition {property, op, value} or {and: [conditions]}; op is eq, in, lt, gt or contains (for text). q finds free text in the type's text_search properties. You can't filter or sort on a sensitive property. total counts every match, not just this page; titles name the objects a result's references point at. Each result lists only the actions the user may take on it now. Page with next_cursor.",
 				InputSchema: schema([]string{"type"}, map[string]any{
 					"type":   text("An object type from " + p + "_describe."),
 					"filter": map[string]any{"type": "object", "description": "One condition, or {and: [conditions]}."},
+					"q":      map[string]any{"type": "string", "maxLength": MaxQ, "description": "Free text to find in the type's text_search properties."},
 					"sort": map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{
 						"property": text("A property of the type."), "desc": map[string]any{"type": "boolean"}}},
 					"limit":  map[string]any{"type": "integer", "minimum": 1, "maximum": MaxLimit},
@@ -78,9 +81,20 @@ func (r *Registry[C]) Tools() []Tool[C] {
 		},
 		{
 			Tool: docsmcp.Tool{Name: p + "_get", Action: read,
-				Description: "Read one object with the user's rights, with the actions on it and whether each is allowed now. Sensitive values are masked. sources names a derived property, such as a score, to get the records its value came from, which you can cite.",
+				Description: "Read one object with the user's rights: its properties, titles naming what its references point at, each link with its total and first objects (what it's connected to), and the actions on it with whether each is allowed now. Sensitive values are masked. sources names a derived property, such as a score, to get the records its value came from, which you can cite.",
 				InputSchema: schema([]string{"ref"}, map[string]any{"ref": text(refText), "sources": text("A derived property whose sources you want.")})},
 			Run: r.toolGet,
+		},
+		{
+			Tool: docsmcp.Tool{Name: p + "_links", Action: read,
+				Description: "List the objects one link of an object leads to, such as a task's comments or owners, with the user's rights. " + p + "_get shows each link's first few; page the rest with next_cursor.",
+				InputSchema: schema([]string{"ref", "link"}, map[string]any{
+					"ref":    text(refText),
+					"link":   text("A link of the object's type, from " + p + "_describe or " + p + "_get."),
+					"limit":  map[string]any{"type": "integer", "minimum": 1, "maximum": MaxLimit},
+					"cursor": text("next_cursor from the page before."),
+				})},
+			Run: r.toolLinks,
 		},
 		{
 			Tool: docsmcp.Tool{Name: p + "_propose", Action: propose,
@@ -91,6 +105,20 @@ func (r *Registry[C]) Tools() []Tool[C] {
 					"params": map[string]any{"type": "object", "description": "The action's parameters."},
 				})},
 			Run: r.toolPropose,
+		},
+		{
+			Tool: docsmcp.Tool{Name: p + "_activity", Action: read, InputSchema: schema(nil, map[string]any{}),
+				Description: "What you and other agents left for the user here: drafts still waiting for them to confirm, and what agents did for them in the last 7 days, with an undo_id while it can still be undone. Check it before drafting something again, or when the user asks what's waiting or what was done."},
+			Run: r.toolActivity,
+		},
+		{
+			Tool: docsmcp.Tool{Name: p + "_withdraw", Action: propose,
+				Description: "Take back what an agent did for the user, when they ask: undo_id undoes an action an agent took through " + p + "_act, within its undo window; proposal_id drops a draft still waiting for them. Give exactly one. Never use it for something the user did themselves.",
+				InputSchema: schema(nil, map[string]any{
+					"undo_id":     text("The undo ID from " + p + "_act's answer or " + p + "_activity."),
+					"proposal_id": text("A draft's ID from " + p + "_propose or " + p + "_activity."),
+				})},
+			Run: r.toolWithdraw,
 		},
 	}
 	core := r.Core()
@@ -203,6 +231,7 @@ func (r *Registry[C]) toolDescribe(ctx context.Context, c C, _ string, args json
 		d.ActionTypes[name] = a
 	}
 	d.Restricted = []string{}
+	d.ToolPrefix = r.opts.Prefix
 	return r.toolResult(d)
 }
 
@@ -210,6 +239,7 @@ func (r *Registry[C]) toolSearch(ctx context.Context, c C, _ string, args json.R
 	var a struct {
 		Type   string          `json:"type"`
 		Filter json.RawMessage `json:"filter"`
+		Q      string          `json:"q"`
 		Sort   json.RawMessage `json:"sort"`
 		Limit  *int            `json:"limit"`
 		Cursor string          `json:"cursor"`
@@ -229,6 +259,9 @@ func (r *Registry[C]) toolSearch(ctx context.Context, c C, _ string, args json.R
 	}
 	if a.Limit != nil {
 		body["limit"] = *a.Limit
+	}
+	if a.Q != "" {
+		body["q"] = a.Q
 	}
 	raw, _ := json.Marshal(body)
 	out, err := r.Search(asAgent(ctx), c, a.Type, raw)
@@ -253,11 +286,127 @@ func (r *Registry[C]) toolGet(ctx context.Context, c C, _ string, args json.RawM
 	if !ok || module != r.opts.Module {
 		return toolFailure(ErrNotFound)
 	}
-	out, err := r.GetObject(asAgent(ctx), c, objectType, id, a.Sources)
+	ctx = asAgent(ctx)
+	out, err := r.GetObject(ctx, c, objectType, id, a.Sources)
+	if err != nil {
+		return toolFailure(err)
+	}
+	out.Links = r.linkSummaries(ctx, c, objectType, id)
+	return r.toolResult(out)
+}
+
+func (r *Registry[C]) toolLinks(ctx context.Context, c C, _ string, args json.RawMessage) map[string]any {
+	var a struct {
+		Ref    string `json:"ref"`
+		Link   string `json:"link"`
+		Limit  int    `json:"limit"`
+		Cursor string `json:"cursor"`
+	}
+	if err := decodeArgs(args, &a); err != nil {
+		return toolFailure(err)
+	}
+	if err := required(map[string]string{"ref": a.Ref, "link": a.Link}); err != nil {
+		return toolFailure(err)
+	}
+	module, objectType, id, ok := SplitRef(a.Ref)
+	if !ok || module != r.opts.Module {
+		return toolFailure(ErrNotFound)
+	}
+	out, err := r.Follow(asAgent(ctx), c, objectType, id, a.Link, a.Limit, a.Cursor)
 	if err != nil {
 		return toolFailure(err)
 	}
 	return r.toolResult(out)
+}
+
+// activityItem is a draft or a done entry with its object's title.
+type activityItem struct {
+	ID            string          `json:"id"`
+	Action        string          `json:"action"`
+	Object        string          `json:"object,omitempty"`
+	Title         string          `json:"title,omitempty"`
+	Agent         string          `json:"agent,omitempty"`
+	Params        json.RawMessage `json:"params,omitempty"`
+	CreatedAt     time.Time       `json:"created_at"`
+	ExpiresAt     *time.Time      `json:"expires_at,omitempty"`
+	UndoID        string          `json:"undo_id,omitempty"`
+	UndoExpiresAt *time.Time      `json:"undo_expires_at,omitempty"`
+}
+
+func (r *Registry[C]) toolActivity(ctx context.Context, c C, _ string, args json.RawMessage) map[string]any {
+	if err := decodeArgs(args, &struct{}{}); err != nil {
+		return toolFailure(err)
+	}
+	ctx = asAgent(ctx)
+	drafts, err := r.Proposals(ctx, c)
+	if err != nil {
+		return toolFailure(err)
+	}
+	done, err := r.Done(ctx, c)
+	if err != nil {
+		return toolFailure(err)
+	}
+	var refs []string
+	for _, p := range drafts {
+		refs = append(refs, p.Object)
+	}
+	for _, d := range done {
+		refs = append(refs, d.Object)
+	}
+	d, err := r.Describe(ctx, c)
+	if err != nil {
+		return toolFailure(err)
+	}
+	var own []string
+	for _, ref := range refs {
+		if module, _, _, ok := SplitRef(ref); ok && module == r.opts.Module && !slices.Contains(own, ref) {
+			own = append(own, ref)
+		}
+	}
+	titles := r.titlesOf(ctx, c, d, own, nil)
+	out := struct {
+		Drafts []activityItem `json:"drafts"`
+		Done   []activityItem `json:"done"`
+	}{Drafts: []activityItem{}, Done: []activityItem{}}
+	for _, p := range drafts {
+		expires := p.ExpiresAt
+		out.Drafts = append(out.Drafts, activityItem{ID: p.ID, Action: p.Action, Object: p.Object, Title: titles[p.Object], Agent: p.Agent,
+			Params: p.Params, CreatedAt: p.CreatedAt, ExpiresAt: &expires})
+	}
+	for _, e := range done {
+		out.Done = append(out.Done, activityItem{ID: e.ID, Action: e.Action, Object: e.Object, Title: titles[e.Object], Agent: e.Agent,
+			CreatedAt: e.CreatedAt, UndoID: e.UndoID, UndoExpiresAt: e.UndoExpiresAt})
+	}
+	return r.toolResult(out)
+}
+
+func (r *Registry[C]) toolWithdraw(ctx context.Context, c C, agent string, args json.RawMessage) map[string]any {
+	var a struct {
+		UndoID     string `json:"undo_id"`
+		ProposalID string `json:"proposal_id"`
+	}
+	if err := decodeArgs(args, &a); err != nil {
+		return toolFailure(err)
+	}
+	if (a.UndoID == "") == (a.ProposalID == "") {
+		return toolFailure(Fail(http.StatusBadRequest, "invalid_arguments", "give exactly one of undo_id and proposal_id"))
+	}
+	ctx = asAgent(ctx)
+	if a.ProposalID != "" {
+		if err := r.Dismiss(ctx, c, a.ProposalID); err != nil {
+			return toolFailure(err)
+		}
+		return r.toolResult(map[string]any{"proposal": a.ProposalID, "status": "dismissed"})
+	}
+	// Undoing changes data, as acting does, so it needs <prefix>:act.
+	if !agentAllows(ctx, r.opts.Prefix+":act") {
+		return toolFailure(ErrForbidden)
+	}
+	out, err := r.UndoForAgent(ctx, c, a.UndoID, agent)
+	if err != nil {
+		return toolFailure(err)
+	}
+	return r.toolResult(map[string]any{"undone": a.UndoID, "object": out.Object})
 }
 
 func (r *Registry[C]) toolPropose(ctx context.Context, c C, agent string, args json.RawMessage) map[string]any {

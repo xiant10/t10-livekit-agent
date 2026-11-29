@@ -837,6 +837,10 @@ func toolText(out map[string]any) string {
 
 func toolData(t *testing.T, out map[string]any) map[string]any {
 	t.Helper()
+	// The text is the whole answer: a client shows structuredContent in its place.
+	if _, ok := out["structuredContent"]; ok {
+		t.Fatalf("an answer has structuredContent: %v", out["structuredContent"])
+	}
 	text := toolText(out)
 	inner, ok := strings.CutPrefix(text, "<module_record module=\"sales\">\n")
 	inner, ok2 := strings.CutSuffix(inner, "\n</module_record>")

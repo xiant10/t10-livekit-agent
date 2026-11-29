@@ -34,7 +34,7 @@ import (
 // The rules -break can break, each caught by one of the suite's checks.
 var breaks = []string{"scope", "paging", "hidden", "unknown-type", "resolve", "delegated", "forbidden", "wrong-state", "stale",
 	"replay", "undo-owner", "undo-list", "undo-conflict", "tier", "undoable", "tenant-action", "label", "events", "interface",
-	"tools-tenant", "agent-never", "agent-mask", "agent-filter", "agent-grant", "agent-data",
+	"tools-tenant", "agent-never", "agent-mask", "agent-filter", "agent-grant", "agent-data", "agent-structured",
 	"agent-applies", "agent-apply", "agent-apply-never", "done-list", "done-owner", "done-delegated",
 	"total", "agent-links", "agent-lean", "withdraw-owner"}
 
@@ -403,6 +403,10 @@ func tools(reg *ontology.Registry[ledgermod.Caller], rule string) http.Handler {
 		default:
 			result = t.Run(ctx, c, "conformance", msg.Params.Arguments)
 		}
+		if rule == "agent-structured" && !isError(result) {
+			// Beside the record, which a client then doesn't show.
+			result["structuredContent"] = map[string]any{"module": "sales"}
+		}
 		if rule == "agent-data" {
 			for _, part := range result["content"].([]map[string]any) {
 				text := part["text"].(string)
@@ -412,4 +416,9 @@ func tools(reg *ontology.Registry[ledgermod.Caller], rule string) http.Handler {
 		}
 		reply(w, 200, map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": result})
 	})
+}
+
+func isError(result map[string]any) bool {
+	b, _ := result["isError"].(bool)
+	return b
 }

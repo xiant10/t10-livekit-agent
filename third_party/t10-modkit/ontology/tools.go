@@ -160,15 +160,16 @@ func sortedKeys[V any](m map[string]V) []string {
 }
 
 // toolResult marks a result as data, because people wrote the text in it.
-// json.Marshal escapes <, so text can't close the tag.
+// json.Marshal escapes <, so text can't close the tag. The text is the whole
+// result, with no structuredContent: a client that has it, such as Claude
+// Code, shows it in place of the text.
 func (r *Registry[C]) toolResult(out any) map[string]any {
 	encoded, err := json.Marshal(out)
 	if err != nil {
 		return toolFailure(errUnavailable)
 	}
 	return map[string]any{
-		"content":           []map[string]any{{"type": "text", "text": "<module_record module=\"" + r.opts.Module + "\">\n" + string(encoded) + "\n</module_record>"}},
-		"structuredContent": map[string]any{"module": r.opts.Module},
+		"content": []map[string]any{{"type": "text", "text": "<module_record module=\"" + r.opts.Module + "\">\n" + string(encoded) + "\n</module_record>"}},
 	}
 }
 

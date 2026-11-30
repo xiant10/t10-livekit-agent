@@ -1,2 +1,0 @@
-# go build here leaves the binary; the conformance suite builds it into a temp directory.
-/stub

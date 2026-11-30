@@ -1,0 +1,13 @@
+# Where to look when the voice worker misbehaves: read by the t10-ops add-on.
+workloads:
+  - name: t10-livekit-agent
+    summary: The voice worker - joins calls, turns speech to text for the agent and its answers back to speech.
+    optional: true
+    port: 18210
+    listen: LIVEKIT_AGENT_LISTEN_ADDR
+    health: {live: /healthz, ready: /readyz}
+    logs: {format: text, ids: [session_id, turn_id, trace_id, room]}
+    depends_on: [livekit, auth-server]
+    profiles: [light, standard, full]
+    settings: [LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET, AGENT_PI_URL, AGENT_URLS, AGENT_CONTROL_URL, DASHSCOPE_API_KEY, OPENAI_API_KEY, LLM_PROVIDER]
+    playbooks: [voice-call-no-audio]

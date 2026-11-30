@@ -12,7 +12,8 @@ cache is not suitable for knowledge membership authorization.
 
 Run `make test`, or `make db-up` and `make test-db` for `pgdb`'s tests against Postgres. Workspace consumers carry a
 source snapshot in `third_party/t10-modkit` and a local replacement in go.mod,
-so builds never need a sibling checkout. Refresh snapshots with
+so builds never need a sibling checkout. Each snapshot holds only the packages
+its repo imports, and the packages those import, worked out from the code. Refresh snapshots with
 `./scripts/sync-modkit.sh` in the workspace and check parity with
 `./scripts/check-modkit.sh`. Modules made from t10-template import a tagged
 release instead, once this repository is published and tagged.

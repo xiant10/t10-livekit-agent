@@ -8,7 +8,7 @@ summary: "The voice worker's part of the call greeting."
 
 # Call greeting: the voice worker's part
 
-Status: built 2026-11-12 on `feat/call-greeting`, not committed. The agent's part, with variables and `session.greet`, is [`agent-ti/docs/greeting.md`](../../agent-ti/docs/greeting.md).
+Status: built 2026-11-12 and merged. The agent's part, with variables and `session.greet`, is [`agent-ti/docs/greeting.md`](../../agent-ti/docs/greeting.md).
 
 When a caller's microphone track is subscribed, the agent speaks first. The agent server writes the greeting; this worker asks for it, speaks it, and lets the caller interrupt it like any reply.
 
